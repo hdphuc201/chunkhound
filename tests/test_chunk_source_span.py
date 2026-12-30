@@ -39,6 +39,32 @@ def test_python_chunks_are_their_source_lines(path: Path) -> None:
     _assert_spans_match(path, _parse(path, Language.PYTHON))
 
 
+@pytest.mark.parametrize(
+    "path",
+    sorted((REPO / "tests" / "fixtures" / "vue").glob("*.vue")),
+    ids=lambda p: p.name,
+)
+def test_vue_chunks_are_their_source_lines(path: Path) -> None:
+    _assert_spans_match(path, _parse(path, Language.VUE))
+
+
+def test_vue_offsets_count_from_the_start_of_the_file(tmp_path: Path) -> None:
+    # Two script blocks, a scoped style, CRLF line endings and multibyte text
+    # before the scripts, so block-relative or character offsets would not match
+    path = tmp_path / "price.vue"
+    source = (
+        "<template>\r\n  <p>Giá: {{ price }} €</p>\r\n</template>\r\n\r\n"
+        "<script>\r\nexport default { name: 'Price' }\r\n</script>\r\n\r\n"
+        '<script setup lang="ts">\r\nimport { ref } from "vue"\r\n'
+        "const price = ref(1)\r\n</script>\r\n\r\n"
+        "<style scoped>\r\n.price { color: red; }\r\n</style>\r\n"
+    )
+    path.write_bytes(source.encode("utf-8"))
+    chunks = _parse(path, Language.VUE)
+    assert {"script", "style"} <= {c.metadata.get("vue_section") for c in chunks}
+    _assert_spans_match(path, chunks)
+
+
 def test_overlapping_and_distant_chunks_merge_without_repeats(tmp_path: Path) -> None:
     path = tmp_path / "exit.py"
     path.write_text(
