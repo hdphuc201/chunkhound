@@ -17,7 +17,6 @@ from chunkhound.core.types.common import (
 from chunkhound.parsers.chunk_splitter import (
     CASTConfig,
     ChunkSplitter,
-    compute_end_line,
     universal_to_chunk,
 )
 from chunkhound.parsers.mappings.vue import VueMapping
@@ -260,14 +259,16 @@ class VueParser:
                     template_chunks.extend(parsed_template_chunks)
                 else:
                     # Fallback: create simple text block for template
-                    end_line = compute_end_line(template_content, start_line)
+                    text, first_line, last_line = _trim_block(
+                        template_content, start_line
+                    )
 
                     uchunk = UniversalChunk(
                         concept=UniversalConcept.BLOCK,
                         name="vue_template",
-                        content=template_content,
-                        start_line=start_line,
-                        end_line=end_line,
+                        content=text,
+                        start_line=first_line,
+                        end_line=last_line,
                         metadata={"vue_section": "template", "is_vue_sfc": True},
                         language_node_type="vue_template",
                     )
@@ -280,15 +281,15 @@ class VueParser:
         # Create chunks for style sections (optional, as text blocks)
         for attrs, style_content, start_line in sections["style"]:
             if style_content.strip():
-                end_line = compute_end_line(style_content, start_line)
+                text, first_line, last_line = _trim_block(style_content, start_line)
                 is_scoped = "scoped" in attrs.lower()
 
                 uchunk = UniversalChunk(
                     concept=UniversalConcept.BLOCK,
                     name="vue_style",
-                    content=style_content,
-                    start_line=start_line,
-                    end_line=end_line,
+                    content=text,
+                    start_line=first_line,
+                    end_line=last_line,
                     metadata={
                         "vue_section": "style",
                         "vue_style_scoped": is_scoped,
@@ -369,3 +370,14 @@ class VueParser:
         except Exception:
             # Parsing failed, return empty list to trigger fallback
             return []
+
+
+def _trim_block(content: str, start_line: int) -> tuple[str, int, int]:
+    """Text of a block without the blank lines around it, and the lines it spans.
+
+    A block's text starts on its opening tag's line and ends before the closing
+    tag, so it begins and ends with line breaks that are not part of it.
+    """
+    text = content.strip()
+    first_line = start_line + content[: content.index(text)].count("\n")
+    return text, first_line, first_line + text.count("\n")

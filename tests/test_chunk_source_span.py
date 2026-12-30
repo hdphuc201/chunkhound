@@ -205,3 +205,27 @@ def test_yaml_offsets_of_a_rewritten_helm_template(tmp_path: Path) -> None:
             assert stored == code, chunk.symbol
     # Line ranges are the file's lines, not the sanitized text's
     _assert_spans_match(path, located)
+
+
+@pytest.mark.parametrize(
+    "path",
+    sorted((REPO / "tests" / "fixtures" / "vue").glob("*.vue")),
+    ids=lambda p: p.name,
+)
+def test_vue_chunks_are_their_source_lines(path: Path) -> None:
+    _assert_spans_match(path, _parse(path, Language.VUE))
+
+
+def test_vue_style_chunk_spans_its_rules_not_its_tags(tmp_path: Path) -> None:
+    path = tmp_path / "price.vue"
+    path.write_text(
+        "<template>\n  <p>{{ price }}</p>\n</template>\n\n"
+        "<script setup>\nconst price = 1\n</script>\n\n"
+        "<style scoped>\n.price {\n  color: red;\n}\n</style>\n",
+        encoding="utf-8",
+    )
+    chunks = _parse(path, Language.VUE)
+    style = next(c for c in chunks if c.metadata.get("vue_section") == "style")
+    assert (style.start_line, style.end_line) == (10, 12)
+    assert style.code == ".price {\n  color: red;\n}"
+    _assert_spans_match(path, chunks)
