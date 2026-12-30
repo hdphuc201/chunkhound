@@ -166,8 +166,14 @@ class _SourceText:
 
     def locate(self, chunk: UniversalChunk) -> tuple[int, int] | None:
         """Character offsets of a chunk's text, or None if a mapping rewrote it."""
-        text = chunk.content.strip()
-        start = self.text.find(text, *self.lines_span(chunk.start_line, chunk.end_line))
+        return self.locate_text(chunk.content, chunk.start_line, chunk.end_line)
+
+    def locate_text(
+        self, text: str, start_line: int, end_line: int
+    ) -> tuple[int, int] | None:
+        """Character offsets of text within the given lines, or None if absent."""
+        text = text.strip()
+        start = self.text.find(text, *self.lines_span(start_line, end_line))
         return None if start < 0 else (start, start + len(text))
 
     def byte_offset(self, offset: int) -> int:

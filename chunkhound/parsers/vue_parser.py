@@ -9,6 +9,7 @@ from pathlib import Path
 
 from chunkhound.core.models.chunk import Chunk
 from chunkhound.core.types.common import (
+    ByteOffset,
     FileId,
     Language,
     LineNumber,
@@ -23,7 +24,7 @@ from chunkhound.parsers.mappings.vue import VueMapping
 from chunkhound.parsers.mappings.vue_template import VueTemplateMapping
 from chunkhound.parsers.parser_factory import create_parser_for_language
 from chunkhound.parsers.universal_engine import UniversalChunk, UniversalConcept
-from chunkhound.parsers.universal_parser import UniversalParser
+from chunkhound.parsers.universal_parser import UniversalParser, _SourceText
 from chunkhound.parsers.vue_cross_ref import add_cross_references
 
 
@@ -282,7 +283,8 @@ class VueParser:
             chunks.extend(script_chunks)
             chunks.extend(template_chunks)
 
-        return chunks
+        source = _SourceText(content)
+        return [_with_file_offsets(chunk, source) for chunk in chunks]
 
     def _parse_template_content(
         self,
@@ -333,3 +335,20 @@ class VueParser:
         except Exception:
             # Parsing failed, return empty list to trigger fallback
             return []
+
+
+def _with_file_offsets(chunk: Chunk, source: _SourceText) -> Chunk:
+    """Point a chunk's byte offsets at its text in the whole file.
+
+    Each block is parsed on its own, so the offsets the block parsers report are
+    relative to that block, and style and plain template chunks have none. The
+    line numbers are already absolute, so the text is found within them.
+    """
+    span = source.locate_text(
+        chunk.code, chunk.start_line, chunk.end_line
+    ) or source.lines_span(chunk.start_line, chunk.end_line)
+    return replace(
+        chunk,
+        start_byte=ByteOffset(source.byte_offset(span[0])),
+        end_byte=ByteOffset(source.byte_offset(span[1])),
+    )
