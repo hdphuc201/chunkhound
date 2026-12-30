@@ -17,6 +17,7 @@ from chunkhound.core.config._utils import read_json_file
 from chunkhound.core.config.config import Config
 from chunkhound.core.constants import EMBEDDING_MODEL_UPGRADES
 from chunkhound.core.embedding_model_drift import ModelDrift, format_drift_warning
+from chunkhound.core.index_format import IndexFormatError
 from chunkhound.core.utils.path_utils import get_relative_path_safe
 from chunkhound.daemon.process import pid_alive
 from chunkhound.registry import (
@@ -121,6 +122,9 @@ def _suggest_model_upgrade(formatter: RichOutputFormatter) -> None:
 
 def _is_db_lock_error(exc: Exception) -> bool:
     """Return True if *exc* looks like a DuckDB exclusive-lock failure."""
+    # A format refusal is never contention, whatever path its message names.
+    if isinstance(exc, IndexFormatError):
+        return False
     msg = str(exc).lower()
     return (
         "could not set lock" in msg
@@ -508,7 +512,9 @@ async def run_command(args: argparse.Namespace, config: Config) -> None:
         sys.exit(0)
     except Exception as e:
         formatter.error(f"Run command failed: {e}")
-        logger.exception("Run command error details")
+        # A format refusal already says what to do; a traceback adds nothing.
+        if not isinstance(e, IndexFormatError):
+            logger.exception("Run command error details")
         sys.exit(1)
 
 

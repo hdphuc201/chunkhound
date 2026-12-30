@@ -18,10 +18,12 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import duckdb
+from chunkhound_native import DatabaseInterruptedError
 from loguru import logger
 
 from chunkhound.core.exceptions import DatabaseError
@@ -42,10 +44,16 @@ from chunkhound.providers.database.duckdb.embedding_repository import (
 from chunkhound.providers.database.duckdb.file_repository import DuckDBFileRepository
 from chunkhound.utils.duckdb_paths import duckdb_compaction_paths
 from chunkhound.utils.logging_guard import log_if_not_mcp
+from chunkhound.providers.database.index_format import (
+    check_live_index_format,
+    preflight_duckdb,
+)
 from chunkhound.providers.database.like_utils import escape_like_pattern
 from chunkhound.providers.database.ownership import (
+    DatabaseInstallInProgressError,
     DatabaseOwnership,
     acquire_database_ownership,
+    ownership_scope,
 )
 from chunkhound.providers.database.serial_database_provider import (
     SerialDatabaseProvider,
@@ -408,6 +416,8 @@ class DuckDBProvider(SerialDatabaseProvider):
                 allow_claim_if_missing=False,
             )
 
+            self._preflight_index_format()
+
             # Hold a shared lease while the database is open, so a hub install
             # cannot replace it. Shared leases never block each other, the Rust
             # pipeline's included. It is taken after compaction recovery (see
@@ -513,6 +523,27 @@ class DuckDBProvider(SerialDatabaseProvider):
             f"be reopened under its original indexed root."
         )
 
+    def _preflight_index_format(self) -> None:
+        """Refuse an index this version cannot use before compaction recovery
+        or a writable open changes any of its files."""
+        manager = self._connection_manager
+        db_path = manager.db_path
+        # Read-only opens change nothing; their connection is checked instead.
+        # Without its directory there is nothing to inspect, and no lease file.
+        if manager.is_memory_db or manager.is_read_only:
+            return
+        if not Path(db_path).parent.is_dir():
+            return
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(ownership_scope(db_path, self._ownership))
+            except (DatabaseInstallInProgressError, DatabaseInterruptedError):
+                # A hub install holds the database, or one was interrupted.
+                # The open below refuses with its own diagnosis, naming the
+                # holder or the install marker, before it changes anything.
+                return
+            preflight_duckdb(db_path)
+
     def _executor_connect(self, conn: Any, state: dict[str, Any]) -> None:
         """Executor method for connect - runs in DB thread.
 
@@ -521,6 +552,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         """
         # Read-only opens reject all DDL — schema must already exist on disk.
         if self._connection_manager.is_read_only:
+            check_live_index_format(conn, self._connection_manager.db_path)
             if self._executor_table_exists(conn, state, "embeddings"):
                 logger.warning(
                     "Legacy 'embeddings' table present; read-only mode cannot "
@@ -1698,6 +1730,8 @@ class DuckDBProvider(SerialDatabaseProvider):
         logger.info("Creating DuckDB schema")
 
         try:
+            # Before any DDL, in case the file changed since the preflight.
+            check_live_index_format(conn, self._connection_manager.db_path)
             conn.execute(
                 f"CREATE TABLE IF NOT EXISTS schema_version "
                 f"({_SCHEMA_VERSION_TABLE_COLUMNS})"
