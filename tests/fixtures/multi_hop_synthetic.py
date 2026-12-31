@@ -57,6 +57,14 @@ class DeterministicEmbeddingProvider:
         return 1
 
     @property
+    def output_dims(self) -> int | None:
+        return None
+
+    @property
+    def supported_dimensions(self) -> tuple[int, ...]:
+        return (1,)
+
+    @property
     def distance(self) -> str:
         return "cosine"
 
@@ -159,6 +167,7 @@ class SyntheticGraphDatabase:
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        dims: int | None = None,
     ) -> list[dict[str, Any]]:
         results = [
             self._chunk_to_result(self._chunks[neighbor_id])

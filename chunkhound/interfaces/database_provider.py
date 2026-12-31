@@ -353,9 +353,17 @@ class DatabaseProvider(Protocol):
         ...
 
     def get_existing_embeddings(
-        self, chunk_ids: list[int], provider: str, model: str
+        self,
+        chunk_ids: list[int],
+        provider: str,
+        model: str,
+        dims: int | None = None,
     ) -> set[int]:
-        """Get set of chunk IDs that already have embeddings for given provider/model."""
+        """Get set of chunk IDs that already have embeddings for given provider/model.
+
+        With ``dims``, only vectors of that dimension count; ``None`` counts
+        vectors of every dimension.
+        """
         ...
 
     def delete_embeddings_by_chunk_id(self, chunk_id: int) -> None:
@@ -401,6 +409,7 @@ class DatabaseProvider(Protocol):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        dims: int | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given chunk using its embedding.
 
@@ -411,6 +420,8 @@ class DatabaseProvider(Protocol):
             limit: Maximum number of results to return
             threshold: Optional similarity threshold
             path_filter: Optional relative path to limit search scope
+            dims: Dimension of the vectors to compare. ``None`` uses the
+                first dimension that holds a vector for the chunk.
 
         Returns:
             List of similar chunks with scores and metadata

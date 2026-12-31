@@ -7,12 +7,14 @@ from loguru import logger
 from rich.progress import Progress, TaskID
 
 from chunkhound.core.diagnostics.batch_metrics import BatchMetricsCollector, BatchTiming
+from chunkhound.core.embedding_dimensions import configured_embedding_dims
 from chunkhound.core.types.common import ChunkId
 from chunkhound.core.utils import DEFAULT_CHARS_PER_TOKEN, estimate_tokens
 from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.interfaces.embedding_provider import APIEmbeddingProvider
 from chunkhound.providers.database.duckdb.schema_constants import (
     EMBEDDING_TABLE_SIMILAR_PATTERN,
+    _embedding_table_name,
 )
 
 from .base_service import BaseService
@@ -237,9 +239,19 @@ class EmbeddingService(BaseService):
             # Use provided provider/model or fall back to configured defaults
             target_provider = provider_name or self._embedding_provider.name
             target_model = model_name or self._embedding_provider.model
+            target_dims = (
+                self._configured_dims()
+                if (target_provider, target_model)
+                == (self._embedding_provider.name, self._embedding_provider.model)
+                else None
+            )
 
             chunk_ids_without_embeddings = await asyncio.to_thread(
-                self._get_chunk_ids_without_embeddings, target_provider, target_model, exclude_patterns,
+                self._get_chunk_ids_without_embeddings,
+                target_provider,
+                target_model,
+                exclude_patterns,
+                target_dims,
             )
 
             if not chunk_ids_without_embeddings:
@@ -439,6 +451,7 @@ class EmbeddingService(BaseService):
                 chunk_ids=[int(cid) for cid in chunk_ids],
                 provider=provider_name,
                 model=model_name,
+                dims=self._configured_dims(),
             )
         except Exception as e:
             logger.error(f"Failed to get existing embeddings: {e}")
@@ -796,9 +809,17 @@ class EmbeddingService(BaseService):
         return batches
 
     def _get_chunk_ids_without_embeddings(
-        self, provider: str, model: str, exclude_patterns: list[str] | None = None
+        self,
+        provider: str,
+        model: str,
+        exclude_patterns: list[str] | None = None,
+        dims: int | None = None,
     ) -> list[ChunkId]:
         """Get just the IDs of chunks that don't have embeddings.
+
+        With ``dims``, a chunk counts as embedded only if ``embeddings_{dims}``
+        holds its vector, since search reads only that table (#809). ``None``
+        accepts a vector of any dimension.
 
         The SQL path is used in production (DuckDB). The fallback path is
         kept for custom or test providers that do not support targeted
@@ -806,12 +827,15 @@ class EmbeddingService(BaseService):
         """
         if getattr(self._db, "supports_embedding_sql_queries", False):
             embedding_tables = self._get_all_embedding_tables()
+            if dims is not None:
+                wanted = _embedding_table_name(dims)
+                embedding_tables = [t for t in embedding_tables if t == wanted]
             return self._get_chunk_ids_without_embeddings_sql(
                 provider, model, exclude_patterns, embedding_tables
             )
 
         return self._get_chunk_ids_without_embeddings_fallback(
-            provider, model, exclude_patterns
+            provider, model, exclude_patterns, dims
         )
 
     def _get_chunk_ids_without_embeddings_sql(
@@ -901,6 +925,7 @@ class EmbeddingService(BaseService):
         provider: str,
         model: str,
         exclude_patterns: list[str] | None,
+        dims: int | None = None,
     ) -> list[ChunkId]:
         """Fallback for backends without SQL support."""
         from chunkhound.core.utils.chunk_utils import get_chunk_id
@@ -927,7 +952,7 @@ class EmbeddingService(BaseService):
             return []
 
         existing_chunk_ids = self._db.get_existing_embeddings(
-            chunk_ids=all_chunk_ids, provider=provider, model=model
+            chunk_ids=all_chunk_ids, provider=provider, model=model, dims=dims
         )
         return [
             ChunkId(cid)
@@ -1049,6 +1074,12 @@ class EmbeddingService(BaseService):
         logger.debug(
             f"Deleted existing embeddings for {len(chunk_ids)} chunks from {deleted_count} tables"
         )
+
+    def _configured_dims(self) -> int | None:
+        """Dimension the configured provider embeds at, or None if unknown."""
+        if self._embedding_provider is None:
+            return None
+        return configured_embedding_dims(self._embedding_provider)
 
     def _get_all_embedding_tables(self) -> list[str]:
         """Get list of all embedding tables (dimension-specific)."""

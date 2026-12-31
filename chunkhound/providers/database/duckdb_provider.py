@@ -1854,6 +1854,21 @@ class DuckDBProvider(SerialDatabaseProvider):
 
         return [table[0] for table in tables]
 
+    def _executor_embedding_tables_for_dims(
+        self, conn: Any, state: dict[str, Any], dims: int | None
+    ) -> list[str]:
+        """Embedding tables to read for ``dims``; every table when it is None.
+
+        Search reads only the table matching the query's dimension, so a vector
+        stored at another dimension must not count as embedded or seed an
+        expansion (#809).
+        """
+        tables = self._executor_get_all_embedding_tables(conn, state)
+        if dims is None:
+            return tables
+        wanted = _embedding_table_name(dims)
+        return [table for table in tables if table == wanted]
+
     def create_indexes(self) -> None:
         """Create database indexes for performance optimization - delegate to connection manager."""
         self._execute_in_db_thread_sync("create_indexes")
@@ -3726,11 +3741,19 @@ class DuckDBProvider(SerialDatabaseProvider):
         )
 
     def get_existing_embeddings(
-        self, chunk_ids: list[int], provider: str, model: str
+        self,
+        chunk_ids: list[int],
+        provider: str,
+        model: str,
+        dims: int | None = None,
     ) -> set[int]:
-        """Get set of chunk IDs that already have embeddings for given provider/model - delegate to embedding repository."""
+        """Get the chunk IDs that already hold a vector for provider/model.
+
+        With ``dims``, only ``embeddings_{dims}`` counts; ``None`` counts every
+        dimension table.
+        """
         return self._execute_in_db_thread_sync(
-            "get_existing_embeddings", chunk_ids, provider, model
+            "get_existing_embeddings", chunk_ids, provider, model, dims
         )
 
     def _executor_get_existing_embeddings(
@@ -3740,13 +3763,13 @@ class DuckDBProvider(SerialDatabaseProvider):
         chunk_ids: list[int],
         provider: str,
         model: str,
+        dims: int | None = None,
     ) -> set[int]:
         """Executor method for get_existing_embeddings - runs in DB thread."""
         if not chunk_ids:
             return set()
 
-        # Get all embedding tables
-        embedding_tables = self._executor_get_all_embedding_tables(conn, state)
+        embedding_tables = self._executor_embedding_tables_for_dims(conn, state, dims)
         existing_chunks = set()
 
         # Check each dimension-specific table
@@ -4317,6 +4340,7 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int = 10,
         threshold: float | None = None,
         path_filter: str | None = None,
+        dims: int | None = None,
     ) -> list[dict[str, Any]]:
         """Find chunks similar to the given chunk using its embedding."""
         return self._execute_in_db_thread_sync(
@@ -4327,6 +4351,7 @@ class DuckDBProvider(SerialDatabaseProvider):
             limit,
             threshold,
             path_filter,
+            dims,
         )
 
     def _executor_find_similar_chunks(
@@ -4339,14 +4364,17 @@ class DuckDBProvider(SerialDatabaseProvider):
         limit: int,
         threshold: float | None,
         path_filter: str | None,
+        dims: int | None = None,
     ) -> list[dict[str, Any]]:
         """Executor method for find_similar_chunks - runs in DB thread."""
         try:
             # Validate and normalize path filter for consistent scoping behavior
             normalized_path = self._validate_and_normalize_path_filter(path_filter)
 
-            # Find which table contains this chunk's embedding (reuse existing pattern)
-            embedding_tables = self._executor_get_all_embedding_tables(conn, state)
+            # Find which table contains this chunk's embedding
+            embedding_tables = self._executor_embedding_tables_for_dims(
+                conn, state, dims
+            )
             target_embedding = None
             dims = None
             table_name = None

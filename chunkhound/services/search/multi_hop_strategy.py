@@ -24,6 +24,7 @@ from typing import Any
 
 from loguru import logger
 
+from chunkhound.core.embedding_dimensions import configured_embedding_dims
 from chunkhound.interfaces.database_provider import DatabaseProvider
 from chunkhound.interfaces.embedding_provider import EmbeddingProvider
 
@@ -212,7 +213,9 @@ class MultiHopStrategy:
                 )
                 break
 
-            # Expand using find_similar_chunks for each top candidate
+            # Expand using find_similar_chunks for each top candidate, in the
+            # dimension single-hop searched (#809).
+            expansion_dims = configured_embedding_dims(self._embedding_provider)
             new_candidates = []
             new_candidate_ids = set()
             for candidate in top_candidates:
@@ -231,6 +234,7 @@ class MultiHopStrategy:
                         limit=neighbor_limit,
                         threshold=None,
                         path_filter=path_filter,
+                        dims=expansion_dims,
                     )
 
                     # Filter out already seen chunks.
